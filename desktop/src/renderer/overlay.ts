@@ -5,6 +5,8 @@ import { $ } from "./dom.js";
 import { AppSettings, CoachMessage, LiteInitEvent, LiteState, PttEvent } from "./types.js";
 
 const SHOWN = new Set(["callout", "answer", "banter", "review", "briefing", "reminder"]);   // msg_kinds.COACH_SAID
+// a story's parts are heard, not read over the game: the coach's last coaching line stays
+const shown = (m: CoachMessage): boolean => SHOWN.has(m.kind) && !m.story;
 let es: EventSource | null = null;
 let url: string | null = null;
 let settings: AppSettings = {};
@@ -45,7 +47,7 @@ function connect(u: string | null): void {
   es.addEventListener("init", (e) => {
     const d: LiteInitEvent = JSON.parse((e as MessageEvent).data);
     onState(d.state);
-    const last = [...(d.messages || [])].reverse().find((m) => SHOWN.has(m.kind));
+    const last = [...(d.messages || [])].reverse().find(shown);
     if (last) showMsg(last);
   });
   es.addEventListener("state", (e) => onState(JSON.parse((e as MessageEvent).data)));
@@ -58,7 +60,7 @@ function connect(u: string | null): void {
   });
   es.addEventListener("message", (e) => {
     const m: CoachMessage = JSON.parse((e as MessageEvent).data);
-    if (SHOWN.has(m.kind)) showMsg(m);
+    if (shown(m)) showMsg(m);
   });
   es.onerror = () => {
     $("state").textContent = "reconnecting…";

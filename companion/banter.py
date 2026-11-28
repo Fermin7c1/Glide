@@ -9,7 +9,8 @@ What makes it organic:
 - the mood: the character's state, pushed by moments and settling with time ("grumpy after three deaths"), on every
   request's stay-in-character line;
 - variety: each aside asks for a shape (a grunt, a quip, a short story, a callback, a follow-up to its own last line, a
-  question...) and names the openers and endings it has been overusing;
+  question, now and then the offer of a long story told in parts: storyteller.py...) and names the openers and
+  endings it has been overusing; while a story's part was told lately the quiet-moment asides wait;
 - learning when the player likes to talk: the asides answered per activity (Memory.bond's by_activity) make the timer
   shorter where they chat and longer where they don't.
 
@@ -201,6 +202,7 @@ class Banter:
         self.cleared_seen = m.cleared_t if m is not None else 0.0     # the last "forget everything" taken in
         self.seeded = set()         # characters whose sample lines and story threads were asked for this run
         self.unanswered = 0         # asides in a row the player let pass (each stretches the wait: IGNORED)
+        self.last_shape = ""        # the shape the last aside asked for (an offer of a story: storyteller.offered)
 
     # ---- the frame: moments, the diary, the mood --------------------------------------------------------------
     def observe(self, triggers, state):
@@ -276,8 +278,10 @@ class Banter:
                     tg["name"], tg["classification"], s.get("subzone") or s.get("zone") or "somewhere"), diary=True)
 
     def _moment(self, kind, text, diary=False):
-        """A moment: into the diary (when worth keeping), the mood, and maybe a reaction."""
+        """A moment: into the diary (when worth keeping), the mood, a story's next part (Storyteller.cue), and maybe a
+        reaction."""
         c, now = self.coach, time.time()
+        c.stories.cue(kind, text)
         chance, cool, mood, strength = MOMENTS[kind]
         if diary and c.deps.memory is not None:
             c.deps.memory.diary_add(kind, text)
@@ -614,15 +618,19 @@ class Banter:
             return now - last >= MOMENT_QUIET_S
         if s.get("dead") and not s.get("corpse"):
             return False                                  # just died, not yet released: the callout's moment
+        if c.stories.hush(now):
+            return False                                  # a story's part was just told: they're in it
         quiet = DOWNTIME_QUIET_S if act in DOWNTIME else QUIET_S
         return now - self.since >= float(self.wait_s or 0) * self._factor(act) and now - last >= quiet
 
     # ---- what -----------------------------------------------------------------------------------------------------
-    def shape(self):
-        """The shape this aside asks for (weighted; callbacks need a diary, follow-ups a recent aside)."""
+    def shape(self, act=None):
+        """The shape this aside asks for (weighted; callbacks need a diary, follow-ups a recent aside; now and then
+        the offer of a story, or of the rest of the one waiting: storyteller.offer_shapes)."""
         m = self.coach.deps.memory
         has_diary = bool(m is not None and m.diary_recent(1))
         rows = [(s, w) for s, w in SHAPES if (has_diary or "diary" not in s) and (self.said or "own last" not in s)]
+        rows += self.coach.stories.offer_shapes(act)
         return random.choices([s for s, _ in rows], [w for _, w in rows])[0]
 
     def request(self, limit, moment=None, act=None):
@@ -638,7 +646,8 @@ class Banter:
         elif moment["kind"] == "greeting":
             what = ("THE PLAYER JUST LOGGED IN: %s Greet them in character like someone you know, at your bond's stage; "
                     "pick up from last time if there is one. Mention in passing something you did or thought about "
-                    "while they were away, true to your story threads." % moment["text"])
+                    "while they were away, true to your story threads.%s" % (moment["text"],
+                                                                            self.coach.stories.greeting_line()))
         elif moment["kind"] == "the_end":
             what = ("THE CLIMB IS DONE: %s. Level 60, the top. This is the moment of the whole journey: look back on the "
                     "road so far, from the first chapter to now (THE ROAD SO FAR below), the people and places, the "
@@ -655,7 +664,8 @@ class Banter:
         diary = "\n".join("- %s: %s" % (ago(now - x["t"]), x["text"])
                           for x in (m.diary_recent(8) if m is not None else ())) or "(nothing yet)"
         recent = "; ".join('"%s"' % t for t in self.said[-5:]) or "(none yet)"
-        shape = "a reaction to that moment, in whatever shape fits it" if moment else self.shape()
+        shape = "a reaction to that moment, in whatever shape fits it" if moment else self.shape(act)
+        self.last_shape = shape
         story = self.story_section()
         brings = self.recall(moment["text"] if moment else "", before=(moment["t"] - 5) if moment else None,
                              shown=True, place_alone=moment is None)
@@ -695,6 +705,8 @@ class Banter:
         if tone:
             msg["tone"] = tone
         c.emit(msg)
+        # a story offered (or, at a greeting, the rest of one): the answer to it can start or pick up the story
+        c.stories.offered(self.last_shape, text, greeting=moment is not None and moment["kind"] == "greeting")
         if moment is None or moment["kind"] != "goodbye":
             self.awaiting = (c._now(), act, text, c.persona_name())
         if c.deps.memory is not None:

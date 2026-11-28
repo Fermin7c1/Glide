@@ -688,6 +688,48 @@
     {
      "fields": [
       {
+       "def": 380,
+       "help": "About 150 words is a minute of listening. A part may run a little over to keep its cliffhanger.",
+       "key": "companion.llm.story_words",
+       "label": "Story part length (words)",
+       "max": 900,
+       "min": 100,
+       "restart": true,
+       "type": "number"
+      },
+      {
+       "def": true,
+       "help": "While a story is going, taking a flight carries it on without asking: the next part, timed to land as you do.",
+       "key": "companion.llm.story_flights",
+       "label": "Go on with the story when you take a flight",
+       "restart": true,
+       "type": "bool"
+      },
+      {
+       "def": "deep",
+       "help": "The deep model plans the twists and pays them off better; the fast one costs less.",
+       "key": "companion.llm.story_model",
+       "label": "Stories use",
+       "options": [
+        [
+         "deep",
+         "the deep model"
+        ],
+        [
+         "fast",
+         "the fast model"
+        ]
+       ],
+       "restart": true,
+       "type": "select"
+      }
+     ],
+     "intro": "Ask the coach for a story (\"tell me a pirate story\", \"a mystery\", \"put me in it\") and it tells it in parts while you play, in character when it plays one, doing each character's voice, with twists, a cliffhanger at the end of each part and now and then a choice for you to make. Say \"go on\", ask about it, ask \"what if…\", guess who did it, or change it as it goes (\"darker\", \"add a talking cat\"). It waits while you fight and picks up after.",
+     "title": "Stories"
+    },
+    {
+     "fields": [
+      {
        "def": true,
        "help": "When you accept a quest, the coach reads RestedXP's instructions for it and explains how to do it.",
        "key": "companion.llm.quest_briefings",

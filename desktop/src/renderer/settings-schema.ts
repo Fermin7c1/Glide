@@ -126,6 +126,15 @@ export const SCHEMA: Tab[] = [
         { key: L + "persona_word_factor", label: "Extra room for the act", type: "number", step: 0.1,
           help: "In character, lines may be this many times longer than the lengths above." },
       ] },
+      { title: "Stories", intro: "Ask the coach for a story (\"tell me a pirate story\", \"a mystery\", \"put me in it\") and it tells it in parts while you play, in character when it plays one, doing each character's voice, with twists, a cliffhanger at the end of each part and now and then a choice for you to make. Say \"go on\", ask about it, ask \"what if…\", guess who did it, or change it as it goes (\"darker\", \"add a talking cat\"). It waits while you fight and picks up after.", fields: [
+        { key: L + "story_words", label: "Story part length (words)", type: "number",
+          help: "About 150 words is a minute of listening. A part may run a little over to keep its cliffhanger." },
+        { key: L + "story_flights", label: "Go on with the story when you take a flight", type: "bool",
+          help: "While a story is going, taking a flight carries it on without asking: the next part, timed to land as you do." },
+        { key: L + "story_model", label: "Stories use", type: "select",
+          options: [["deep", "the deep model"], ["fast", "the fast model"]],
+          help: "The deep model plans the twists and pays them off better; the fast one costs less." },
+      ] },
       { title: "Quest briefings and step videos", fields: [
         { key: L + "quest_briefings", label: "Quest briefings", type: "bool",
           help: "When you accept a quest, the coach reads RestedXP's instructions for it and explains how to do it." },
