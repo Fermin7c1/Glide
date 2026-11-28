@@ -37,6 +37,7 @@ import offline_coach
 import persona as persona_mod
 import prompt_context
 import reminders as reminders_mod
+import storyteller as story_mod
 from coach_briefings import Briefings
 from coach_deps import CoachDeps
 import websearch
@@ -155,6 +156,8 @@ class Coach:
         self.embedder = embeddings.Embedder.from_settings(self.opt, cfg,
                                                           os.path.dirname(mem_path) if mem_path else None)
         self.banter = banter_mod.Banter(self)      # asides in character, and the bond they build (banter.py)
+        self.stories = story_mod.Storyteller(self)    # stories told in parts, steered as they go (storyteller.py)
+        self.story_line = story_mod.split("")[1]     # the last reply's STORY: lines (begin / end)
         if self.deps.memory is not None:          # the conversation's last lines, kept across restarts
             self.convo.extend(self.deps.memory.convo_kept())
         self.frame_t = None                   # when the last game frame arrived (time.time())
@@ -162,13 +165,14 @@ class Coach:
         self.said_t = None                    # when the coach last said a line out loud (time.time())
         self._speech = None                   # the reply being spoken while it streams (EarlySpeech)
         self._question_turn = False           # the turn being answered is the player's question (wowsims_sim's only)
+        self._story_turn = False              # ... is a story's (storyteller.py: a part's room)
         self._barges = 0                      # how many times the player talked over the coach (barge)
         self.reminder_ticker = ReminderTicker(self)
         self.reflector = Reflector(self)
         self.route = RouteKeeper(self)
         # one round of the coach thread after the questions, in this order
         self._jobs = (self.briefings.tick, self.reminder_ticker.tick, self.reflector.tick, self._callouts,
-                      self.route.tick, self.banter.tick)
+                      self.route.tick, self.banter.tick, self.stories.tick)
         self._thread = None
 
     def start(self):
@@ -211,8 +215,13 @@ class Coach:
                                "text": msg["text"], **({"chat": True} if msg.get("chat") else {})})
             if msg.get("speak"):
                 self.said_t = time.time()        # the coach spoke (asides wait for quiet after any line)
-            # its worn phrases (Banter.worn): the character's own lines (asides, chat replies), not the coaching's
-            if self.persona() and self.deps.memory is not None and (msg["kind"] == "banter" or msg.get("chat")):
+                stories = getattr(self, "stories", None)
+                if stories is not None and not msg.get("story"):
+                    stories.other_speech(msg["text"])          # a story being read makes room for it
+            # its worn phrases (Banter.worn): the character's own lines (asides, chat replies), not the coaching's or
+            # a story's
+            if self.persona() and self.deps.memory is not None and (msg["kind"] == "banter" or msg.get("chat")) \
+                    and not msg.get("story"):
                 self.deps.memory.character_add(self.persona_name(), "lines", msg["text"])
         if msg.get("kind") in msg_kinds.RECENT and msg.get("text"):
             self.recent.append({"t": msg.get("t") or self._now(), "type": "message", "kind": msg["kind"],
@@ -227,6 +236,7 @@ class Coach:
         self.session.observe(state, self._now())
         self.queue_triggers(triggers)
         self.banter.observe(triggers or (), state)     # moments the character reacts to, the diary, its mood
+        self.stories.observe(triggers)                 # a takeoff may carry a story on
 
     def queue_triggers(self, triggers):
         """Queue triggers for the coach thread (push, and the coach's own: Briefings.hold's quests_accepted)."""
@@ -623,27 +633,36 @@ class Coach:
     def _respond(self, batch, question=None, voice=False):
         """One coach turn (callout batch or question). Returns the emitted message dict, or None."""
         if question:
+            self.stories.interrupt()      # a part being read stops where it got to: they said something
             done = self._answer_locally(question, voice)
             if done:
                 return done
+        # a story being told, asked for, or offered and taken (storyteller.py): a part at a time on the story model,
+        # with the STORYTELLING note and the story so far (spoken too: no short spoken answer). It comes before a chat.
+        story = self.stories.turn(question, self._convo_before) if question else None
         # the player answering an aside: a chat, kept going in character (banter.py); the question keeps its model
         # and lookahead, so a game question mid-chat still gets a full answer
-        chat = bool(question) and self.banter.in_chat(self._convo_before)
+        chat = bool(question) and story is None and self.banter.in_chat(self._convo_before)
         # spoken questions mid-play go to the fast model with a short spoken answer, unless configured
         deep = (bool(question) and not (voice and self.opt.get("voice_question_model") == "fast")) \
             or any(t.deep for t in batch)
+        if story is not None:
+            deep = self.stories.deep()
         triggers = [t.kind for t in batch] if batch else (["question"] if question else None)
-        # route lookahead: spoken questions the next 10 RestedXP steps, typed questions and reviews the next 40
+        # route lookahead: spoken questions the next 10 RestedXP steps, typed questions and reviews the next 40 (a
+        # story's game question has the tools for it)
         lookahead = self.opt.get("voice_lookahead_steps") if (question and voice) else \
             (self.opt.get("lookahead_steps") if (question or deep) else None)
-        ctx = self.context(deep=deep, triggers=triggers, lookahead=lookahead)
+        ctx = self.context(deep=deep, triggers=triggers, lookahead=None if story is not None else lookahead)
         kctx = self._turn_kctx
-        trigger = self._turn_text(batch, question, voice and not chat)
+        trigger = self._turn_text(batch, question, voice and not chat and story is None)
+        if story is not None:
+            trigger += "\n" + self.stories.note(story, voice)
         if chat:
             trigger += "\n" + self.banter.chat_note(self._word_limit(question, voice, deep, chat=True))
         if self._summary_batch(batch):
             trigger += "\n" + SUMMARY_NOTE % self._word_limit(question, voice, deep, batch)
-        if self.persona() and question:
+        if self.persona() and question and story is None:
             drew = "" if chat else self.banter.drew_on()     # (a chat's note has it already)
             brings = self.banter.recall(question)
             trigger += "".join("\n" + x for x in (drew, brings) if x)
@@ -670,7 +689,7 @@ class Coach:
             return self._emit_offline(question, text, bool(question), "offline (no %s key)" % prov, batch)
         user = self._user_message(ctx, trigger, question=bool(question), triggers=triggers if batch else None,
                                   cc=llm.ref_marker(model))
-        limit = self._word_limit(question, voice, deep, batch, chat)
+        limit = self.stories.cap() if story is not None else self._word_limit(question, voice, deep, batch, chat)
         urgent = (bool(batch) and min(t.priority for t in batch) == 1) or voice
         msg_kind = "answer" if question else ("review" if deep else "callout")
         speaks = bool(question) or not deep or self.opt.get("speak_reviews")
@@ -680,16 +699,27 @@ class Coach:
             if fn is None:
                 return None
             return fn(t, msg_kind, u, tone, not getattr(speech, "words", 0)) if tone else fn(t, msg_kind, u)
-        speech = EarlySpeech(say_early, limit, urgent) if speak_fn and speaks else None
+        # a story's reply is read out as a storyteller reads, paced, each character in its voice (StoryReader)
+        reader = self.stories.reader_for("answer", story["story"]) if story is not None and speak_fn and speaks \
+            else None
+        speech = reader or (EarlySpeech(say_early, limit, urgent) if speak_fn and speaks else None)
         barges, self._speech = self._barges, speech
         self._question_turn = bool(question)
+        self._story_turn = story is not None
+        self.story_line = story_mod.split("")[1]
         try:
             text, meta = self._ask_model(model, user, kctx, question, voice, deep, speech)
+        except Exception:
+            if reader is not None:
+                reader.stop()                  # (never left reading: the asides would wait for it)
+            raise
         finally:
             self._speech = None
-            self._question_turn = False
+            self._question_turn = self._story_turn = False
         barged = self._barges != barges            # the player talked over it (push-to-talk): it isn't said
         self.last_call = time.time()
+        if reader is not None:
+            reader.complete(text or "")
         if not text and question and llm.suspended and llm.suspended_for == prov:
             msg = {"kind": "answer", "text": self.offline([], ctx, question), "speak": bool(voice),
                    "model": "offline (%s)" % llm.suspended}
@@ -708,19 +738,31 @@ class Coach:
         chatting = chat and not ended              # still chatting: the player's next reply carries it on
         if chatting:
             self.banter.chatted(text)
-        if text:     # (the limit again: a reply that just took on a character may stretch already)
-            text = trim_words(text, max(limit, self._word_limit(question, voice, deep, batch, chat)))
+        found = self.story_line
+        voices = {}
+        if text and (story is not None or found["begin"]):
+            text, voices = story_mod.strip_voices(text)     # (its characters' {Name} marks: the reader's, not shown)
+        if text:     # (the limit again: a reply that just took on a character, or began a story, may stretch already)
+            text = trim_words(text, max(limit, self._word_limit(question, voice, deep, batch, chat),
+                                        self.stories.cap() if found["begin"] else 0))
         if not text:
+            if reader is not None:
+                reader.stop()
             return None
-        self.history.append(text)
+        told = bool(question) and (story is not None or bool(found["begin"]) or found["end"])
+        # (a story's part rides on to the callouts' recent lines only as a mention: they coach, it tells)
+        self.history.append(("(told them a story: %s…)" % text[:160]) if told and len(text) > 200 else text)
         self.history = self.history[-10:]
-        msg = {"kind": msg_kind, "text": text, "speak": speaks and not barged, "urgent": urgent,
+        # (read out by its reader, paced: the app doesn't say it itself)
+        msg = {"kind": msg_kind, "text": text, "speak": speaks and not barged and reader is None, "urgent": urgent,
                "model": self._model_note(model, meta), "t": time.time()}
         if tone:
             msg["tone"] = tone                     # how to deliver it in character (the OpenAI voice performs it)
         if chatting:
             msg["chat"] = True                     # an answer that keeps a chat going (Banter.in_chat)
-        if speech is not None and speech.said:
+        if told:
+            msg["story"] = True                    # a story's (the overlays leave it out: it's heard, not read)
+        if reader is None and speech is not None and speech.said:
             msg["spoken"] = speech.spoken          # already said while it streamed: the app says only the rest
         if meta.get("tool_calls"):
             msg["tool_calls"], msg["tools"] = meta["tool_calls"], meta["tools"]
@@ -733,6 +775,11 @@ class Coach:
         if self.pack is not None:
             self._ground(msg, facts, had_facts)
         self.emit(msg)
+        if told:     # what they heard of it: the words said before they talked over it, else the whole reply (a
+            # reader says what it read once it is done)
+            stopped = barged and reader is None and speech is not None
+            self.stories.after(story, question, text, speech.spoken if stopped and speech is not None else text,
+                               found, stopped, reader=reader, voices=voices)
         return msg
 
     def _answer_locally(self, question, voice):
@@ -850,6 +897,7 @@ class Coach:
         sp = self._speech
         if sp is not None:
             sp.stopped = True
+        self.stories.interrupt()                  # a story's part being read stops too, where it got to
 
     def _word_limit(self, question, voice, deep, batch=None, chat=False):
         """How many words the reply may have: spoken and typed answers, pace reviews, callouts (a summary of several
@@ -994,8 +1042,8 @@ class Coach:
 
     def _ask_model(self, model, user, kctx, question, voice, deep, speech):
         """Questions and reviews with the knowledge layer go through the tool-use loop; callouts (and models
-        without tools) are one call. -> (text, meta)."""
-        max_tokens = 3000 if deep else 600
+        without tools) are one call. A story's part gets the room to think and tell it. -> (text, meta)."""
+        max_tokens = story_mod.TELL_TOKENS if self._story_turn else (3000 if deep else 600)
         if self.pack is not None and kctx is not None and (question or deep) and self._tools_ok(model):
             calls, secs = self._tool_caps(voice)
             web = bool(question) and self.web_for(voice)
@@ -1160,6 +1208,7 @@ class Coach:
         if chatter:
             self.banter.adjust(chatter)
         self._apply_persona(found)
+        text, self.story_line = story_mod.split(text)     # (_respond acts on them: a story begun or ended)
         out, watches = split_watch(text)
         d = self.deps
         for name, on in watches:

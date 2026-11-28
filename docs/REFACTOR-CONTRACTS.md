@@ -1461,3 +1461,56 @@ they don't spell out.
   It keeps the item's font face and corner and is drawn about 1.6 times larger (16 to 28), with a thick black outline
   and shadow, in gold, on the frame's top overlay sublevel; the item's font object stays when its face can't be read.
   The player asked (2026-11-26). Pinned by `tests/test_addon_stacks.py`.
+- **Stories told in parts, steered as they go (contracts 5 and 8; additive).** The coach's stories were a banter
+  shape of two or three sentences. `companion/storyteller.py`: a question is a story turn while a story is being
+  told (told to within 20 minutes), when it asks for a story or for more of one waiting ("story", "tale", "yarn",
+  "legend"...; "go on", "continue", "what happened next"...), or when it answers the coach's offer of one. A story
+  turn goes to the story model (`llm.story_model`, "deep" or "fast"; the deep model thinks first, spoken questions
+  too), with no "max 25 words" note, 4,000 tokens of room, no guide lookahead and the STORYTELLING note: how to tell a
+  serial (a hook, Chekhov's guns planted and fired, fair twists, a cliffhanger every part, any genre), the turn rules
+  (go on; a question answered without spoiling; a what-if told apart, canon only if kept; a change of tone, a new
+  character or a subplot woven in from then on; a new story; "enough"; a game question answered as always), and the
+  story so far: what was heard (canon), the facts to keep true, the what-ifs, the last part word for word, what came
+  after it, and the plan for the teller's eyes only (the cast's secrets, threads, guns with the part each was planted
+  and fires in, twists with their clues, the beats ahead), and the player's standing requests. A part is up to
+  `llm.story_words` (380), cut only past half again as long, at whole sentences. A reply's `STORY: begin <title> |
+  <genre> | <premise>` / `STORY: end` lines are stripped (`replies.DIRECTIVES`, `EarlySpeech` stops at them) and begin
+  or end a story; the system prompt gains a Stories paragraph, so a story asked for in any wording can begin. After
+  every reply in a story the keeper (one call on the story model with a JSON schema, `storyteller.KEEPER`, on a thread
+  of its own, one at a time) rewrites the plan and records a part's summary and cliffhanger, its facts, a what-if.
+  What the player heard is kept: talked over mid-part, only the words said before, and the next part picks up from
+  there. Asides: quiet-moment asides wait 5 minutes after a part; now and then one offers a new story (at most every
+  30 minutes, likelier in downtime), or the rest of one waiting; a greeting offers the rest of an unfinished story.
+  Contract 5 (files on disk): `coach_bond.json` gains `stories` (the last 8: `id`, `title`, `status` open | ended,
+  `genre`, `tone`, `premise`, `narrator`, `t0`, `t1`, `parts_total`, `cast`, `threads`, `devices`, `twists`, `beats`,
+  `asks`, `parts`, `facts`, `whatifs`, `exchanges`, `last_part`; each checked and capped on load, one open at a time)
+  and `next_story`; "forget everything" clears them; an older engine keeps them untouched. New settings
+  `llm.story_words` and `llm.story_model`. Contract 8: the stories themselves, the chat's info lines "Story: <title>"
+  and "Story ended: <title>", and Settings > Coaching > Stories ("Story part length (words)", "Stories use");
+  `golden.py record desktop` re-recorded for that group alone. The player asked (2026-11-28). Pinned by
+  `tests/test_stories.py`.
+- **Stories told like a storyteller: paced to the game, a cast of voices, forks, you in it, mysteries (contracts 2,
+  3, 5 and 8; additive).** A reply in a story is read out by `storyteller.StoryReader` in place of `EarlySpeech`:
+  sentence by sentence while it streams and after, through the coach's `speak_fn` (the engine's `speak` events,
+  unchanged in shape: contract 2), at most 5 seconds ahead of the voice (2.5 words a second), so it holds through a
+  fight (in combat) and a death (dead, not yet released), makes room for any other spoken line, and after a hold of 6
+  seconds or more picks back up with one line in the narrator's own voice (the fast model, `storyteller.BRIDGE`); held
+  over 10 minutes, or talked over, or a question asked, the reading stops where it got to, and what was said is what
+  the story and the keeper go on from. Its message keeps `speak` false (the reader says it) and gains `story: true`
+  (contract 3: `CoachMessage.story`); the overlays (the app's `overlay.ts`, the engine's own) leave story messages out
+  and keep the last coaching line (contract 8). Voices: the teller starts each character's line with `{Name}` (a
+  newcomer `{Name | how they sound}`), stripped from what is shown and never said; the reader passes that character's
+  voice (at most six lower-case words of letters) as the line's tone with the first line of each voice, so the OpenAI
+  voice folds it into its style and ElevenLabs v3 acts it as a tag; the cast keeps a `voice` each (the keeper's,
+  a mark's, never lost when a reply leaves a character out). The game: moments while a story is open (deaths,
+  dings, close calls, big kills, new zones: `Storyteller.cue`) go to the next part to weave in; on a flight the part
+  is sized to the flight's seconds left (the route keeper's plan of it); a takeoff with a story told to within 3 hours
+  carries it on unasked once the flight is known to last 45 seconds or more (`Storyteller.tick` on the coach thread,
+  an aside of kind `banter` with `story: true`; setting `llm.story_flights`, on, contract 5). Forks: the keeper plans
+  `forks` (`{at, choice}`), the teller ends that part on the choice with `STORY: choice <choice>`, and the player's
+  next words in the story are their pick (`picks`: `{choice, pick}`). The note gives the player's own character (name,
+  level, race, class, where) for "put me in it"; a mystery's culprit is fixed from the start and the keeper judges a
+  guess or an accusation (`guesses`). `coach_bond.json` stories gain `fork`, `forks`, `picks`, `guesses` and a cast
+  `voice` (contract 5; checked and capped on load). Contract 8: Settings > Coaching > Stories gains "Go on with the
+  story when you take a flight" and a new intro; `golden.py record desktop` re-recorded for that group alone. The
+  player asked (2026-11-28). Pinned by `tests/test_stories.py` (and `tests/test_coach_start.py`'s job list).

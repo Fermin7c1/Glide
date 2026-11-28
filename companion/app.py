@@ -266,7 +266,7 @@ class App:
                     self._held.append(m)
         elif m.get("speak"):
             App._say(self, m)
-        if self.overlay and m.get("kind") in msg_kinds.COACH_SAID:
+        if self.overlay and m.get("kind") in msg_kinds.COACH_SAID and not m.get("story"):     # (a story is heard)
             self.overlay.set_message(m["text"], "#ff8a95" if m.get("urgent") else "#e6e9ef")
 
     def _say(self, m):

@@ -84,10 +84,10 @@ def split_watch(text):
 
 # the lines a reply ends with that are never spoken (the coach strips and applies them)
 DIRECTIVES = ("SKIP", "FACTS", "WATCH:", "UNWATCH:", "PERSONA:", "VOICE:", "BANTER:", "CHAT:", "NAME:", "LORE:",
-              "TONE:", "ROLE:", "SCENE:")
+              "TONE:", "ROLE:", "SCENE:", "STORY:")
 
 
-MIDLINE_DIRECTIVE = re.compile(r"(?<=\S)\s+(?:VOICE|NAME|LORE|TONE|ROLE|SCENE|PERSONA|BANTER|CHAT)\s*:\s")
+MIDLINE_DIRECTIVE = re.compile(r"(?<=\S)\s+(?:VOICE|NAME|LORE|TONE|ROLE|SCENE|PERSONA|BANTER|CHAT|STORY)\s*:\s")
 
 
 class EarlySpeech:

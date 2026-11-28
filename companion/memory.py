@@ -18,11 +18,13 @@ block() is the prompt section every coach call carries (a system block of its ow
 until a note changes). Pure stdlib; thread-safe; a missing or broken file starts an empty memory.
 
 The bond with the player (banter.py: hours together, sessions, how the asides went, the diary of shared moments, the
-zones visited together, the characters played with their lore) lives beside it in coach_bond.json, a file older
+zones visited together, the characters played with their lore, the stories told: storyteller.py) lives beside it in
+coach_bond.json, a file older
 engines never read or write, so going back to an older version keeps it. "rapport" notes are written to
 coach_memory.json as kind "fact" with "rapport": true (older engines keep and show them as facts), and notes of a kind
 or top-level keys this engine doesn't know are written back as they were.
 """
+import copy
 import json
 import math
 import os
@@ -30,6 +32,7 @@ import re
 import sys
 import threading
 import time
+from typing import Any
 
 import jsonfile
 from log import log
@@ -72,7 +75,86 @@ def _own_words(text):
 
 KEEP_CONVO = 60               # conversation lines kept across restarts
 CHARACTER_LISTS = {"samples": 6, "favorites": 6, "plot": 4, "lines": 60}   # per character: kept, newest
-BOND_KEYS = ("bond", "diary", "zones", "characters", "chapters", "eras", "threads", "next_thread", "convo", "cleared_t")
+BOND_KEYS = ("bond", "diary", "zones", "characters", "chapters", "eras", "threads", "next_thread", "convo", "cleared_t",
+             "stories", "next_story")
+MAX_STORIES = 8               # stories kept: the one being told and the last ones told (the oldest go first)
+# a story as kept (storyteller.py: the bible its teller and its keeper share): its text fields' lengths, and its lists'
+# sizes (the plan's lists keep their first items, what was told its newest)
+STORY_TEXT = {"title": 120, "genre": 120, "tone": 200, "premise": 600, "narrator": 60, "fork": 300}
+STORY_PLAN = {"cast": 12, "threads": 8, "devices": 10, "twists": 6, "beats": 12, "asks": 10, "forks": 4}
+STORY_TOLD = {"parts": 40, "facts": 40, "whatifs": 8, "exchanges": 4, "picks": 8, "guesses": 8}
+STORY_LONG = 8000             # a part's words as told, kept to carry its voice on (about 1,300 words)
+
+
+def _s(v, n):
+    """A stored text: one line, at most n characters ('' when it isn't one)."""
+    return " ".join(v.split())[:n] if isinstance(v, str) else ""
+
+
+def _part_no(v):
+    """A part number as kept (0: not yet)."""
+    return max(0, min(99, as_int(v, 0, bool_ok=False)))
+
+
+def _rows(v, make, cap, newest=False):
+    """A stored list: each item through make (None drops it), at most cap of them (the newest, or the first)."""
+    rows = [y for y in (make(x) for x in (v if isinstance(v, list) else ())) if y is not None]
+    return rows[-cap:] if newest else rows[:cap]
+
+
+def clean_story(d):
+    """A story as kept, every part checked and capped (a story file, the keeper's reply merged in): its id ("s3"),
+    title, status ("open" | "ended"), genre, tone, premise, narrator (the character who tells it), t0/t1 (begun, last
+    told to), parts_total (about how many parts in all), fork (the choice the last part left the player at, until
+    they pick); the plan (cast with their secrets and voices, threads, devices: the Chekhov's guns with the part each
+    was planted and fired in, twists, beats: the parts still to tell, asks: the player's standing requests, forks: the
+    choices planned, at the end of which part); what was told (parts: what each part told, facts: what must stay
+    true, whatifs: the other ways it could have gone, told and not canon, exchanges: the last replies in the story as
+    heard, last_part: the last part as heard, word for word, picks: the choices put to the player and what they
+    picked, guesses: their guesses at the mystery and whether they were right). -> the dict, or None when it isn't a
+    story (no id or title)."""
+    if not isinstance(d, dict):
+        return None
+    sid = _s(d.get("id"), 12)
+    out: dict[str, Any] = {k: _s(d.get(k), n) for k, n in STORY_TEXT.items()}
+    if not re.fullmatch(r"s\d+", sid) or not out["title"]:
+        return None
+    out.update(id=sid, status="ended" if d.get("status") == "ended" else "open",
+               t0=_when(d.get("t0")) or 0.0, t1=_when(d.get("t1")) or 0.0,
+               parts_total=max(0, min(40, as_int(d.get("parts_total"), 0, bool_ok=False))))
+
+    def item(keys, need, **nums):
+        def make(x):
+            if not isinstance(x, dict):
+                return None
+            row = {k: _s(x.get(k), n) for k, n in keys.items()}
+            if not row[need]:
+                return None
+            row.update({k: f(x.get(k)) for k, f in nums.items()})
+            return row
+        return make
+    plan = {"cast": item({"name": 60, "who": 200, "want": 200, "secret": 300, "voice": 60}, "name"),
+            "threads": item({"name": 80, "what": 300}, "what", open=lambda v: v is not False),
+            "devices": item({"what": 200, "payoff": 300}, "what", planted=_part_no, fired=_part_no),
+            "twists": item({"what": 300, "setup": 300}, "what", revealed=_part_no),
+            "beats": lambda x: _s(x, 300) or None, "asks": lambda x: _s(x, 200) or None,
+            "forks": item({"choice": 300}, "choice", at=_part_no)}
+    told = {"parts": item({"summary": 500, "ends_on": 200}, "summary", n=_part_no, t=lambda v: _when(v) or 0.0),
+            "facts": lambda x: _s(x, 200) or None,
+            "whatifs": item({"q": 300, "text": 400}, "text"),
+            "picks": item({"choice": 300, "pick": 300}, "pick"),
+            "guesses": lambda x: _s(x, 200) or None,
+            "exchanges": lambda x: {"t": _when(x.get("t")) or 0.0, "q": _s(x.get("q"), 600),
+                                    "text": str(x["text"]).strip()[:STORY_LONG], "stopped": x.get("stopped") is True}
+            if isinstance(x, dict) and isinstance(x.get("text"), str) and x["text"].strip() else None}
+    for k, cap in STORY_PLAN.items():
+        out[k] = _rows(d.get(k), plan[k], cap)
+    for k, cap in STORY_TOLD.items():
+        out[k] = _rows(d.get(k), told[k], cap, newest=True)
+    lp = d.get("last_part")
+    out["last_part"] = {"t": _when(lp.get("t")) or 0.0, "text": lp["text"].strip()[:STORY_LONG]} \
+        if isinstance(lp, dict) and isinstance(lp.get("text"), str) and lp["text"].strip() else None
+    return out
 
 
 def memory_dir():
@@ -157,6 +239,8 @@ class Memory:
         self.diary = []
         # the characters the coach played for them, by key: {"name", "brief", "voice", "lore": [...], "last"}
         self.characters = {}
+        # the stories told to them (storyteller.py; clean_story): at most one "open", being told, the newest
+        self.stories, self.next_story = [], 1
         self._bond_saved = 0.0
         self._tidied = False                # what an older version kept was taken out on load: saved once, at once
         self._load()
@@ -286,6 +370,11 @@ class Memory:
                     row["chat"] = True
                 self.convo.append(row)
         del self.convo[:-KEEP_CONVO]
+        self.stories = _rows(d.get("stories"), clean_story, MAX_STORIES, newest=True)
+        for x in [x for x in self.stories if x["status"] == "open"][:-1]:
+            x["status"] = "ended"                   # one story is told at a time: the newest open one
+        self.next_story = max([as_int(d.get("next_story"), 1, bool_ok=False)] +
+                              [as_int(x["id"][1:], 0, bool_ok=False) + 1 for x in self.stories])
         self._bond_extra = {k: v for k, v in d.items() if k not in BOND_KEYS}
 
     def _save(self):
@@ -312,7 +401,8 @@ class Memory:
             jsonfile.write_atomic(self.bond_path, dict(
                 self._bond_extra, bond=self.bond, diary=self.diary, zones=sorted(self.zones), characters=self.characters,
                 chapters=self.chapters, eras=self.eras, threads=self.threads, next_thread=self.next_thread,
-                convo=self.convo, cleared_t=self.cleared_t), ensure_ascii=False, indent=1)
+                convo=self.convo, cleared_t=self.cleared_t, stories=self.stories, next_story=self.next_story),
+                ensure_ascii=False, indent=1)
             self._backup(self.bond_path)
         except OSError as e:
             log("memory", "could not save %s: %s" % (self.bond_path, e))
@@ -396,6 +486,7 @@ class Memory:
                 self.bond["first_seen"] = 0.0
                 self.diary, self.zones, self.characters = [], set(), {}
                 self.chapters, self.eras, self.threads, self.convo = [], [], [], []
+                self.stories = []
                 self.cleared_t = time.time()
                 self._save_bond()
             return gone
@@ -744,6 +835,52 @@ class Memory:
     def convo_kept(self):
         with self.lock:
             return [dict(x) for x in self.convo]
+
+    # ---- the stories told to them (storyteller.py) ----------------------------------------------------------------
+    def story_new(self, fields):
+        """A story begins (its title at least): kept as the one being told; one not finished before ends. Past
+        MAX_STORIES the oldest go. -> the story (a copy), or None (no title)."""
+        with self.lock:
+            row = clean_story(dict(fields, id="s%d" % self.next_story, status="open"))
+            if row is None:
+                return None
+            for x in self.stories:
+                x["status"] = "ended"
+            self.next_story += 1
+            self.stories.append(row)
+            del self.stories[:-MAX_STORIES]
+            self._save_bond()
+            return copy.deepcopy(row)
+
+    def story_open(self):
+        """The story being told (a copy), or None."""
+        with self.lock:
+            row = next((x for x in reversed(self.stories) if x["status"] == "open"), None)
+            return copy.deepcopy(row) if row else None
+
+    def story_get(self, sid):
+        with self.lock:
+            row = next((x for x in self.stories if x["id"] == sid), None)
+            return copy.deepcopy(row) if row else None
+
+    def story_put(self, sid, fields):
+        """Change a story (fields merged over it, checked and capped again). -> it (a copy), or None (no such
+        story, or the change would leave it without a title)."""
+        with self.lock:
+            i = next((i for i, x in enumerate(self.stories) if x["id"] == sid), None)
+            if i is None:
+                return None
+            row = clean_story(dict(self.stories[i], **fields, id=sid))
+            if row is None:
+                return None
+            self.stories[i] = row
+            self._save_bond()
+            return copy.deepcopy(row)
+
+    def stories_told(self):
+        """Every story kept, the newest first (copies)."""
+        with self.lock:
+            return [copy.deepcopy(x) for x in reversed(self.stories)]
 
     def characters_block(self):
         """The prompt's list of characters played before ('' when none): what "bring back <name>" can recall."""

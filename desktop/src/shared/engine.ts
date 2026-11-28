@@ -124,6 +124,7 @@ export interface CoachMessage {
   speak?: boolean;
   tone?: string;                  // in character: how to deliver this line (added to the speak event's style)
   chat?: boolean;                 // an answer that keeps a chat with the coach going (the player answered an aside)
+  story?: boolean;                // a story's part or reply (storyteller.py): read out paced, kept off the overlay
   urgent?: boolean;
   model?: string;                 // which model (or "offline", "local", "step video") said it
   t: number;                      // seconds since the epoch
